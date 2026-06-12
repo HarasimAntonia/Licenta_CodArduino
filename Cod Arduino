@@ -1,0 +1,237 @@
+#include <Wire.h>
+
+#define SENSOR_ADDRESS 0x46  
+#define REG_ADDRESS    0x00
+
+// Interrupts Configuration
+const int interruptPin = 2; 
+const int ledPin = LED_BUILTIN;
+volatile byte pulseCount = 0;
+volatile unsigned long timePulse3 = 0; 
+volatile unsigned long timePulse4 = 0; 
+volatile bool measurementFinished = false;
+bool resultDisplayed = false;
+volatile unsigned long timeLastInterrupt = 0;
+
+// Axis Reading Configuration
+int readingCounter = 0;
+int targetReadings = 0; // The "reading" command now takes 100 samples
+unsigned long timeLastReading = 0; 
+
+// Sensitivity
+int readingCounter_ = 0;
+int targetReadings_ = 0;
+unsigned long timeLastReading_ = 0;
+
+// Relay pin
+const int relayPin1 = 7; //D7
+const int relayPin2 = 8; //D8
+
+int16_t convert(uint16_t value) {
+  if (value & 0x2000) {
+    return value - 16384;
+  }
+  return value; 
+}
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin();
+  delay(1000); 
+
+  pinMode(ledPin, OUTPUT);
+  //pinMode(interruptPin, INPUT_PULLUP);
+
+  pinMode(relayPin1, OUTPUT);
+  digitalWrite(relayPin1, LOW); // NC, Power source: Arduino
+
+  pinMode(relayPin2, OUTPUT);
+  digitalWrite(relayPin2, LOW); // NC, SDA and SCL in the game
+
+  //detachInterrupt(digitalPinToInterrupt(interruptPin));
+  digitalWrite(ledPin, HIGH);
+}
+
+void loop() {
+  if (Serial.available() > 0) {
+    String command = Serial.readStringUntil('\n');
+    command.trim(); 
+
+    if (command == "power_smu") {
+      detachInterrupt(digitalPinToInterrupt(interruptPin));
+      digitalWrite(relayPin1, HIGH); // NO, Power source: SMU 
+      delay(500); 
+      Serial.print("ok");
+    }
+    else if (command == "power_arduino") {
+      digitalWrite(relayPin1, LOW); // NC, Power source: Arduino
+      delay(500); 
+    }
+    else if (command == "connect_SDA_SCL") {
+      digitalWrite(relayPin2, LOW); // NC, SDA SCL connected
+      delay(500); 
+    }
+    else if (command == "disconnect_SDA_SCL") {
+      digitalWrite(relayPin2, HIGH); // NO, SDA SCL not connected
+      delay(500); 
+    }
+    else if (command == "power_down") {
+      Wire.beginTransmission(SENSOR_ADDRESS);
+      Wire.write(0x0A);    
+      Wire.write(0xA2);    
+      Wire.endTransmission();
+    }
+    else if (command == "reset_sensor") {
+      Wire.beginTransmission(SENSOR_ADDRESS);
+      Wire.write(0x0A);    
+      Wire.write(0x62);    
+      Wire.endTransmission();
+    }
+    else if (command == "reading") {
+      detachInterrupt(digitalPinToInterrupt(interruptPin));
+      digitalWrite(ledPin, HIGH); 
+
+      Wire.beginTransmission(SENSOR_ADDRESS); 
+      Wire.write(0x0A);              
+      Wire.write(0x62);              
+      Wire.endTransmission();
+
+      readingCounter = 0;
+      targetReadings = 100; // 100 samples
+      timeLastReading = millis(); 
+    } 
+    else if (command == "reading_sensitivity") {
+      detachInterrupt(digitalPinToInterrupt(interruptPin));
+      digitalWrite(ledPin, HIGH); 
+
+      Wire.beginTransmission(SENSOR_ADDRESS); 
+      Wire.write(0x0A);              
+      Wire.write(0x62);              
+      Wire.endTransmission();
+
+      readingCounter_ = 0;
+      targetReadings_ = 50; // 50 samples to do the mean
+      timeLastReading_ = millis(); 
+    } 
+    else if (command == "interrupts") {
+      digitalWrite(ledPin, LOW); 
+
+      Wire.beginTransmission(SENSOR_ADDRESS); 
+      Wire.write(0x0A);              
+      Wire.write(0x22);              
+      Wire.endTransmission();
+
+      Wire.beginTransmission(SENSOR_ADDRESS); 
+      Wire.write(0x0B);              
+      Wire.write(0b00000000);  // 00=1000Hz  01=125Hz  10=31Hz  11=16Hz     
+      Wire.endTransmission();
+
+      pulseCount = 0;
+      measurementFinished = false;
+      resultDisplayed = false;
+
+      pinMode(interruptPin, INPUT_PULLUP);
+      attachInterrupt(digitalPinToInterrupt(interruptPin), isr_function, FALLING);
+    }
+    
+  }
+  //AXIS
+  if (readingCounter < targetReadings) {
+    if (millis() - timeLastReading >= 100) {
+      timeLastReading = millis(); 
+
+      Wire.beginTransmission(SENSOR_ADDRESS);
+      Wire.write(REG_ADDRESS);
+      Wire.requestFrom(SENSOR_ADDRESS, 8);
+
+      if (Wire.available() >= 8) {
+        uint8_t Bx_msb = Wire.read(); uint8_t Bx_lsb = Wire.read();
+        uint8_t By_msb = Wire.read(); uint8_t By_lsb = Wire.read();
+        uint8_t Bz_msb = Wire.read(); uint8_t Bz_lsb = Wire.read();
+        uint8_t Temp_msb = Wire.read(); uint8_t Temp_lsb = Wire.read();
+
+        uint16_t Bx   = (Bx_msb<<6)   | (Bx_lsb & 0b00111111);
+        uint16_t By   = (By_msb<<6)   | (By_lsb & 0b00111111);
+        uint16_t Bz   = (Bz_msb<<6)   | (Bz_lsb & 0b00111111);
+        uint16_t Temp = (Temp_msb<<6) | (Temp_lsb & 0b00111111);
+        
+        Serial.print(convert(Bx)/29.5); Serial.print(" ");
+        Serial.print(convert(By)/29.5); Serial.print(" ");
+        Serial.print(convert(Bz)/29.5); Serial.print(" ");
+        Serial.print((convert(Temp)-4200)/15.2+25);
+        Serial.println();
+        
+        readingCounter++;
+      } 
+    }
+  }
+  // Sensitivity
+  if (readingCounter_ < targetReadings_) {
+    if (millis() - timeLastReading_ >= 100) {
+      timeLastReading_ = millis(); 
+
+      Wire.beginTransmission(SENSOR_ADDRESS);
+      Wire.write(REG_ADDRESS);
+      Wire.requestFrom(SENSOR_ADDRESS, 8);
+
+      if (Wire.available() >= 8) {
+        uint8_t Bx_msb_ = Wire.read(); uint8_t Bx_lsb_ = Wire.read();
+        uint8_t By_msb_ = Wire.read(); uint8_t By_lsb_ = Wire.read();
+        uint8_t Bz_msb_ = Wire.read(); uint8_t Bz_lsb_ = Wire.read();
+        uint8_t Temp_msb_ = Wire.read(); uint8_t Temp_lsb_ = Wire.read();
+
+        uint16_t Bx_   = (Bx_msb_<<6)   | (Bx_lsb_ & 0b00111111);
+        uint16_t By_   = (By_msb_<<6)   | (By_lsb_ & 0b00111111);
+        uint16_t Bz_   = (Bz_msb_<<6)   | (Bz_lsb_ & 0b00111111);
+        uint16_t Temp_ = (Temp_msb_<<6) | (Temp_lsb_ & 0b00111111);
+        
+        Serial.print(convert(Bx_)); Serial.print(" ");
+        Serial.print(convert(By_)); Serial.print(" ");
+        Serial.print(convert(Bz_)); Serial.print(" ");
+        Serial.print((convert(Temp_)-4200)/15.2+25);
+        Serial.println();
+        
+        readingCounter_++;
+      } 
+    }
+  }
+  // INTERRUPTS
+  if (measurementFinished && !resultDisplayed) {
+    noInterrupts();
+    unsigned long copyPulse3 = timePulse3;
+    unsigned long copyPulse4 = timePulse4;
+    interrupts();
+
+    unsigned long period = copyPulse4 - copyPulse3;
+    float frequency = 1000000.0 / period;
+
+    Serial.print("Time pulse 3: "); Serial.print(copyPulse3/1000000.0, 4); Serial.println(" secunde");
+    Serial.print("Time pulse 4: "); Serial.print(copyPulse4/1000000.0, 4); Serial.println(" secunde");
+    Serial.print("Frequency: "); Serial.print(frequency, 2); Serial.print(" Hz\n");
+
+    resultDisplayed = true; 
+  }
+}
+
+// Interrupt Service Routine (ISR)
+void isr_function() {
+  unsigned long currentMicros = micros();
+  if (currentMicros - timeLastInterrupt < 1000) {
+    return; 
+  }
+  timeLastInterrupt = currentMicros;
+
+  digitalWrite(ledPin, !digitalRead(ledPin));
+  if (pulseCount < 3) {
+    pulseCount++;
+  }
+  else if (pulseCount == 3) { 
+    timePulse3 = micros(); 
+    pulseCount++; 
+  }
+  else if (pulseCount == 4) { 
+    timePulse4 = micros(); 
+    pulseCount++; 
+    measurementFinished = true; 
+  }
+}
